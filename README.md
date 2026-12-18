@@ -61,3 +61,4 @@ SCHEMA.md         generation file format; STAGE3_4.md: hidden-state and probe fo
 We thank our TA mentor, Rohun Agrawal. The exact-answer positions and prompt format adapt ideas from
 [Orgad et al.'s released code](https://github.com/technion-cs-nlp/LLMsKnow). We use Hugging Face `transformers`,
 vLLM, scikit-learn and the DeBERTa-large-MNLI checkpoint as released.
+AI Usage: We used Claude (Anthropic) and ChatGPT (OpenAI) to assist with code generation.
