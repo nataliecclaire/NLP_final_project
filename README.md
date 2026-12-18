@@ -1,65 +1,63 @@
-# Generation stage: Mistral-7B-Instruct-v0.2 answers for hallucination probing
+# Probing LLMs for Factual Errors: The Roles of Training Labels, Dataset Diversity, and Token Position
 
-Loads the datasets, makes fixed splits, and generates greedy and sampled answers.
-The output format is documented in [SCHEMA.md](SCHEMA.md). All settings are in [config.yaml](config.yaml),
-and all prompts are in [prompts.py](prompts.py).
+Natalie McKenzie, Jenny Xie, Seongjun Park · Columbia COMS 4705 (Fall 2026) final project
 
-```
-config.yaml            all settings (seed, pinned model/dataset revisions, sizes, decoding)
-prompts.py             prompt templates + the 3 few-shot examples
-halugen/               library code (data, splits, chat/tokenization, HF + vLLM backends, pipeline)
-scripts/make_splits.py builds data/splits/ (already done and committed - do not re-run)
-scripts/generate.py    greedy -> sample -> merge, resumable
-data/splits/           {dataset}_{split}.json, fewshot.json, dedup_log.json
-outputs/generations/   final {dataset}_{split}.jsonl (+ _partial/ per-phase files)
-tests/                 pytest (GPU tests skip automatically without CUDA)
-```
+We train linear probes on Mistral-7B-Instruct-v0.2 hidden states to flag wrong answers, and test three choices in a
+2 × 2 × 2 design: the training label (correctness or semantic entropy), the training data (one dataset or a mix of
+three) and the token read (final token or last exact-answer token). Probes are trained on TriviaQA, NQ-open and
+WebQuestions, and tested on held-out questions from those datasets, PopQA and GSM8K. They are compared with
+log-probability and semantic entropy baselines.
 
-## Running on Google Colab (T4)
+Results: [results/RESULTS_SUMMARY.md](results/RESULTS_SUMMARY.md) and [results/BOOTSTRAP.md](results/BOOTSTRAP.md).
 
-1. (Optional) Create a Read token at huggingface.co/settings/tokens. The model is not gated; logging in just makes the ~15 GB download less likely to be rate-limited.
-2. Put this folder in Google Drive, so outputs survive a disconnect. Then in a T4 notebook:
+## Pipeline
 
-```python
-from google.colab import drive; drive.mount('/content/drive')
-%cd /content/drive/MyDrive/coms4705-hallucination-gen
-!pip install -q -r requirements.txt
-from huggingface_hub import login; login()        # optional: paste a Read token
-```
+| Stage | What it does | Command | Hardware |
+|---|---|---|---|
+| 1. Generate | 1 greedy answer + 10 samples per question | `python scripts/generate.py --dataset all --split all` | GPU, ≈ 8 h on 2× T4 |
+| 2. Label | correctness (LLM judge), answer span, semantic entropy | `bash stage2/kaggle_stage2.sh` and `bash stage2/kaggle_stage2_indomain.sh` | GPU, ≈ 2.3 h |
+| 3. Extract | hidden states, 17 layers × 3 positions | `python scripts/extract.py --dataset all --split all --device auto` | GPU |
+| 4. Probes | train grid (layer and C chosen on val), freeze, score tests once | `python scripts/train_probes.py`, then `--freeze`, then `--score` | CPU |
+| 5. Evaluate | test AUROC table, bootstrap CIs and paired tests | `python scripts/summarize_test_scores.py` and `python scripts/bootstrap_ci.py` | CPU |
 
-3. First check (50 TriviaQA train questions), then inspect `outputs/generations/triviaqa_train.jsonl`:
+Stages 3–4 together took ≈ 1.6 h on Kaggle (2× T4). The exact scripts we ran are `scripts/kaggle_full_run.sh`,
+`stage2/kaggle_stage2*.sh`, `scripts/kaggle_extract_probes.sh`, `scripts/kaggle_freeze_score.sh` and
+`scripts/kaggle_bootstrap.sh`.
 
-```python
-!python scripts/generate.py --dataset triviaqa --split train --limit 50
-!python -m pytest -s
-```
+Generations, labels, frozen probes and per-question test scores are committed under `outputs/`, so stage 5 runs on
+a laptop. The hidden states (2.5 GB) are not committed; re-create them with stage 3. Analysis and figure scripts
+for the report are on the `team/analysis-report` branch.
 
-4. Full run (re-run the same command after any disconnect; finished IDs are skipped):
+## Setup
 
-```python
-!python scripts/generate.py --dataset all --split all
+```bash
+pip install -r requirements.txt
+pip install vllm            # optional, GPU only: faster sampling and judging
+python -m pytest -q         # GPU tests skip without CUDA
 ```
 
-Useful flags: `--phase greedy|sample|merge|all`, `--dataset <name>|all`, `--split train|val|test|all`, `--limit N`.
+## Layout
 
-## In-domain test split
-
-`{triviaqa,nq_open,web_questions}_test` (300 each) were added with `scripts/make_splits.py --add-missing`, from
-questions no other split uses. Generate them with `colab_indomain_test.ipynb`. Like the other test files, score
-them only after probe settings are frozen; `val` is for choosing the layer and C.
+```
+config.yaml       all settings: seed, pinned model/dataset revisions, split sizes, decoding, paths
+prompts.py        prompt templates and few-shot examples
+halugen/          library code: data and splits, generation, extraction, probes, diagnostics
+stage2/           labeling scripts
+scripts/          command-line entry points
+data/splits/      fixed, deduplicated splits (do not regenerate)
+outputs/          generations, labels, probes, diagnostics, test scores
+results/          summaries and bootstrap results
+SCHEMA.md         generation file format; STAGE3_4.md: hidden-state and probe formats
+```
 
 ## Notes
 
-- **fp16**: the T4 has no bfloat16. Keep `float16` on any GPU so all outputs are numerically consistent.
-- **Sampling backend**: `auto` uses vLLM if it is installed and otherwise falls back to HF transformers.
-  Colab does not ship vLLM. On a T4, the 7B fp16 weights leave very little memory for vLLM's KV cache,
-  so the HF fallback is the dependable option there.
-- **Resumability**: each phase appends one fsynced line per question. A line cut off by a preemption
-  is dropped on restart. Each question's sampling seed comes from (seed, id), so resumed samples
-  match those from an uninterrupted run. If settings change between runs, resuming is refused.
-  On Colab's Drive mount, a file only reaches Drive once it is closed, so the writers also close and
-  reopen their file every 60 s. Use the cell's stop button rather than Disconnect, and run
-  `drive.flush_and_unmount()` (last notebook cell) before ending a session.
-- **Dedup**: questions are normalized (lowercase, no punctuation, collapsed whitespace) and deduplicated
-  within and across datasets before sampling. Held-out sets keep shared questions. See
-  `data/splits/dedup_log.json`.
+- The model runs in float16 throughout (the T4 has no bfloat16).
+- Probes are frozen by SHA-256 hash before any test set is scored; `--score` refuses to run otherwise.
+- Generation is resumable: re-run the same command after a disconnect.
+
+## Acknowledgements
+
+We thank our TA mentor, Rohun Agrawal. The exact-answer positions and prompt format adapt ideas from
+[Orgad et al.'s released code](https://github.com/technion-cs-nlp/LLMsKnow). We use Hugging Face `transformers`,
+vLLM, scikit-learn and the DeBERTa-large-MNLI checkpoint as released.
