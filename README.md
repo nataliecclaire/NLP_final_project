@@ -56,14 +56,8 @@ SCHEMA.md         generation file format; STAGE3_4.md: hidden-state and probe fo
 - Probes are frozen by SHA-256 hash before any test set is scored; `--score` refuses to run otherwise.
 - Generation is resumable: re-run the same command after a disconnect.
 
-## Citation
+## Acknowledgements
 
-```bibtex
-@misc{mckenzie2026probing,
-  title  = {Probing {LLMs} for Factual Errors: The Roles of Training Labels, Dataset Diversity, and Token Position},
-  author = {McKenzie, Natalie and Xie, Jenny and Park, Seongjun},
-  year   = {2026},
-  note   = {Columbia University COMS 4705 final project},
-  howpublished = {\url{https://github.com/nataliecclaire/NLP_final_project}}
-}
-```
+We thank our TA mentor, Rohun Agrawal. The exact-answer positions and prompt format adapt ideas from
+[Orgad et al.'s released code](https://github.com/technion-cs-nlp/LLMsKnow). We use Hugging Face `transformers`,
+vLLM, scikit-learn and the DeBERTa-large-MNLI checkpoint as released.
